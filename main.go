@@ -14,9 +14,8 @@ import (
 	"time"
 
 	ct "github.com/google/certificate-transparency-go"
-	"github.com/google/certificate-transparency-go/trillian/ctfe"
+	"github.com/google/certificate-transparency-go/asn1"
 	ctx509 "github.com/google/certificate-transparency-go/x509"
-	"filippo.io/sunlight"
 	"golang.org/x/crypto/cryptobyte"
 )
 
@@ -53,12 +52,9 @@ func main() {
 		timestamp = time.Now().UnixMilli()
 	}
 
-	isPrecert, err := ctfe.IsPrecertificate(cert)
-	if err != nil {
-		log.Fatalf("failed to check if certificate is a precertificate: %v", err)
-	}
+	isPrecert := isPrecertificate(cert)
 
-	var entry *sunlight.LogEntry
+	var entry *LogEntry
 	if isPrecert {
 		defangedTBS, err := ctx509.BuildPrecertTBS(cert.RawTBSCertificate, nil)
 		if err != nil {
@@ -81,25 +77,22 @@ func main() {
 			issuerKeyHash = sha256.Sum256(issuerCert.RawSubjectPublicKeyInfo)
 		}
 
-		entry = &sunlight.LogEntry{
-			Certificate:         defangedTBS,
-			IsPrecert:           true,
-			IssuerKeyHash:       issuerKeyHash,
-			PreCertificate:      certDER,
-			Timestamp:           timestamp,
-			RFC6962ArchivalLeaf: true,
+		entry = &LogEntry{
+			Certificate:   defangedTBS,
+			IsPrecert:     true,
+			IssuerKeyHash: issuerKeyHash,
+			Timestamp:     timestamp,
 		}
 	} else {
 		// Build regular certificate entry
-		entry = &sunlight.LogEntry{
-			Certificate:         certDER,
-			IsPrecert:           false,
-			Timestamp:           timestamp,
-			RFC6962ArchivalLeaf: true,
+		entry = &LogEntry{
+			Certificate: certDER,
+			IsPrecert:   false,
+			Timestamp:   timestamp,
 		}
 	}
 
-	signature, err := digitallySign(key, entry.MerkleTreeLeaf())
+	signature, err := digitallySign(key, buildMerkleTreeLeaf(entry))
 	if err != nil {
 		log.Fatalf("failed to sign SCT: %v", err)
 	}
@@ -179,6 +172,68 @@ func loadCertificate(path string) ([]byte, error) {
 	}
 
 	return block.Bytes, nil
+}
+
+var (
+	// OID for CT poison extension (RFC 6962)
+	oidCTPoisonExtension = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 3}
+)
+
+// isPrecertificate checks if a certificate contains the CT poison extension
+func isPrecertificate(cert *ctx509.Certificate) bool {
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oidCTPoisonExtension) {
+			// Poison extension must be critical
+			return ext.Critical
+		}
+	}
+	return false
+}
+
+// LogEntry represents a certificate or precertificate entry for signing
+type LogEntry struct {
+	Certificate   []byte    // DER-encoded certificate or defanged TBS for precerts
+	IsPrecert     bool      // true if this is a precertificate entry
+	IssuerKeyHash [32]byte  // SHA-256 of issuer public key (for precerts)
+	Timestamp     int64     // timestamp in milliseconds
+}
+
+// buildMerkleTreeLeaf constructs the RFC 6962 MerkleTreeLeaf structure
+// that gets signed to create an SCT
+func buildMerkleTreeLeaf(e *LogEntry) []byte {
+	b := &cryptobyte.Builder{}
+
+	// Version (1 byte): v1 = 0
+	b.AddUint8(0)
+
+	// MerkleLeafType (1 byte): timestamped_entry = 0
+	b.AddUint8(0)
+
+	// Timestamp (8 bytes, uint64)
+	b.AddUint64(uint64(e.Timestamp))
+
+	// LogEntryType (2 bytes): x509_entry = 0, precert_entry = 1
+	if !e.IsPrecert {
+		b.AddUint16(0) // x509_entry
+		// ASN.1Cert (3-byte length prefix)
+		b.AddUint24LengthPrefixed(func(b *cryptobyte.Builder) {
+			b.AddBytes(e.Certificate)
+		})
+	} else {
+		b.AddUint16(1) // precert_entry
+		// PreCert: issuer_key_hash (32 bytes) + TBSCertificate (3-byte length prefix)
+		b.AddBytes(e.IssuerKeyHash[:])
+		b.AddUint24LengthPrefixed(func(b *cryptobyte.Builder) {
+			b.AddBytes(e.Certificate)
+		})
+	}
+
+	// Extensions (2-byte length prefix) - empty for archival leaves
+	b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+		// No extensions
+	})
+
+	return b.BytesOrPanic()
 }
 
 // digitallySign produces an encoded digitally-signed signature.
