@@ -1,16 +1,16 @@
 # sct-generator
 
-A command-line tool for generating Signed Certificate Timestamps (SCTs) from a provided key.
+A command-line tool for generating Signed Certificate Timestamps (SCTs) from a PEM-encoded ECDSA private key.
 
 ## Usage
 
 ```bash
-sct-generator -key <seed-file> -cert <certificate.pem> [-issuer <issuer.pem>] [-timestamp <ms>]
+sct-generator -key <privkey.pem> -cert <certificate.pem> [-issuer <issuer.pem>] [-timestamp <ms>]
 ```
 
 ### Flags
 
-- `-key` (required): Path to the seed file created by `sunlight-keygen`
+- `-key` (required): Path to a PEM-encoded ECDSA private key (PKCS#8 or EC PRIVATE KEY format)
 - `-cert` (required): Path to the certificate PEM file
 - `-issuer` (optional): Path to issuer PEM file (required for pre-certificates)
 - `-timestamp` (optional): Timestamp in ms since epoch. Defaults to now()
@@ -32,10 +32,13 @@ go build
 
 ```bash
 # Generate an SCT for a certificate
-./sct-generator -key /tmp/log-seed -cert /path/to/certificate.pem
+./sct-generator -key /path/to/privkey.pem -cert /path/to/certificate.pem
 
 # With custom timestamp
-./sct-generator -key /tmp/log-seed -cert /path/to/certificate.pem -timestamp 1234567890000
+./sct-generator -key /path/to/privkey.pem -cert /path/to/certificate.pem -timestamp 1234567890000
+
+# For pre-certificates, provide the issuer
+./sct-generator -key /path/to/privkey.pem -cert precert.pem -issuer issuer.pem
 ```
 
 ### Pre-certificate Support

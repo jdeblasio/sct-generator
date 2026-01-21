@@ -3,14 +3,12 @@ module github.com/jdeblasio/sct-generator
 go 1.25.6
 
 require (
-	filippo.io/keygen v0.0.0-20260114151900-8e2790ea4c5b
 	filippo.io/sunlight v0.7.0
 	github.com/google/certificate-transparency-go v1.3.2
 	golang.org/x/crypto v0.47.0
 )
 
 require (
-	filippo.io/bigmod v0.1.1-0.20260103110540-f8a47775ebe5 // indirect
 	filippo.io/edwards25519 v1.1.0 // indirect
 	filippo.io/torchwood v0.8.0 // indirect
 	github.com/go-logr/logr v1.4.2 // indirect

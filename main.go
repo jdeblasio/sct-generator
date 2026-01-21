@@ -3,14 +3,12 @@ package main
 import (
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"time"
@@ -18,21 +16,19 @@ import (
 	ct "github.com/google/certificate-transparency-go"
 	"github.com/google/certificate-transparency-go/trillian/ctfe"
 	ctx509 "github.com/google/certificate-transparency-go/x509"
-	"filippo.io/keygen"
 	"filippo.io/sunlight"
 	"golang.org/x/crypto/cryptobyte"
-	"golang.org/x/crypto/hkdf"
 )
 
 func main() {
-	keyFlag := flag.String("key", "", "path to the key seed file (required)")
+	keyFlag := flag.String("key", "", "path to the PEM-encoded ECDSA private key (required)")
 	certFlag := flag.String("cert", "", "path to the certificate PEM file (required)")
 	issuerFlag := flag.String("issuer", "", "path to the issuer certificate PEM file (required for pre-certificates)")
 	timestampFlag := flag.Int64("timestamp", 0, "timestamp in milliseconds (default: current time)")
 	flag.Parse()
 
 	if *keyFlag == "" || *certFlag == "" {
-		fmt.Fprintln(os.Stderr, "usage: sct-generator -key <seed file> -cert <certificate.pem> [-issuer <issuer.pem>] [-timestamp <ms>]")
+		fmt.Fprintln(os.Stderr, "usage: sct-generator -key <privkey.pem> -cert <certificate.pem> [-issuer <issuer.pem>] [-timestamp <ms>]")
 		flag.PrintDefaults()
 		os.Exit(2)
 	}
@@ -124,35 +120,47 @@ func main() {
 	fmt.Println(string(jsonBytes))
 }
 
-// loadKey loads the seed file and derives the ECDSA P-256 key
+// loadKey loads a PEM-encoded ECDSA private key file
 func loadKey(path string) (*ecdsa.PrivateKey, [sha256.Size]byte, error) {
-	seed, err := os.ReadFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, [sha256.Size]byte{}, fmt.Errorf("failed to read seed file: %w", err)
-	}
-	if len(seed) != 32 {
-		return nil, [sha256.Size]byte{}, fmt.Errorf("seed file must be exactly 32 bytes")
+		return nil, [sha256.Size]byte{}, fmt.Errorf("failed to read key file: %w", err)
 	}
 
-	// Derive ECDSA key using the same method as sunlight-keygen
-	ecdsaSecret := make([]byte, 32)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, seed, []byte("sunlight"), []byte("ECDSA P-256 log key")), ecdsaSecret); err != nil {
-		return nil, [sha256.Size]byte{}, fmt.Errorf("failed to derive ECDSA secret: %w", err)
+	// Parse as PEM
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, [sha256.Size]byte{}, fmt.Errorf("failed to decode PEM private key")
 	}
 
-	key, err := keygen.ECDSA(elliptic.P256(), ecdsaSecret)
+	if block.Type != "PRIVATE KEY" && block.Type != "EC PRIVATE KEY" {
+		return nil, [sha256.Size]byte{}, fmt.Errorf("PEM block is not a private key (type: %s)", block.Type)
+	}
+
+	// Try PKCS#8 format first
+	privKey, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, [sha256.Size]byte{}, fmt.Errorf("failed to generate ECDSA key: %w", err)
+		// Try EC private key format
+		privKey, err = x509.ParseECPrivateKey(block.Bytes)
+		if err != nil {
+			return nil, [sha256.Size]byte{}, fmt.Errorf("failed to parse PEM private key: %w", err)
+		}
 	}
 
-	// Compute log ID (SHA-256 of the public key SPKI)
-	spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	// Type assert to *ecdsa.PrivateKey
+	ecdsaKey, ok := privKey.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, [sha256.Size]byte{}, fmt.Errorf("private key is not ECDSA")
+	}
+
+	// Compute log ID
+	spki, err := x509.MarshalPKIXPublicKey(&ecdsaKey.PublicKey)
 	if err != nil {
 		return nil, [sha256.Size]byte{}, fmt.Errorf("failed to marshal public key: %w", err)
 	}
 	logID := sha256.Sum256(spki)
 
-	return key, logID, nil
+	return ecdsaKey, logID, nil
 }
 
 // loadCertificate loads a PEM-encoded certificate and returns the DER bytes
